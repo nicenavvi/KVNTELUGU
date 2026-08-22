@@ -544,6 +544,13 @@
   const mobileErr = document.getElementById("mobileErr");
   const emailErr = document.getElementById("emailErr");
 
+  // Guard against this handler ever being attached twice (e.g. if the
+  // script tag is accidentally included more than once on the page).
+  if (form.dataset.kvnBound === "true") {
+    return;
+  }
+  form.dataset.kvnBound = "true";
+
   mobileInput.addEventListener("input", function(){
     this.value = this.value.replace(/[^0-9]/g, "").slice(0, 10);
   });
@@ -600,33 +607,85 @@
   */
   const SUPABASE_URL = "https://fkaovxpdpklnghkxmapv.supabase.co";
   const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_OzFS0gvRRjWMbcEuH58tsg_5PzmTyhW";
+  const SUPABASE_TABLE = "KVN September 2026";
 
-  const supabaseClient = window.supabase.createClient(
-    SUPABASE_URL,
-    SUPABASE_PUBLISHABLE_KEY
-  );
+  let supabaseClient = null;
+  let supabaseInitError = null;
+
+  function initSupabaseClient(){
+    if (supabaseClient) return supabaseClient;
+    try {
+      if (typeof window.supabase === "undefined" || !window.supabase.createClient) {
+        throw new Error(
+          "Supabase JS library load కాలేదు (window.supabase not found). " +
+          "CDN script <script src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2'> " +
+          "సరిగ్గా load అవుతుందో లేదో చెక్ చేయండి / adblocker వల్ల block అవుతుందేమో చూడండి."
+        );
+      }
+      supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+      console.log("[KVN] Supabase client initialized OK.");
+    } catch (initErr) {
+      supabaseInitError = initErr;
+      console.error("[KVN] Supabase client init failed:", initErr);
+    }
+    return supabaseClient;
+  }
+
+  // Try to initialize as soon as the script runs (CDN script tag above is
+  // synchronous and loads before this block executes), but we re-check
+  // right before submit too, in case of any timing edge case.
+  initSupabaseClient();
+
+  function logDetailedError(context, error){
+    // Full detail goes to the console for debugging. Only a clean Telugu
+    // message is ever shown to the end user (see catch block below).
+    console.error("[KVN] " + context, {
+      message: error && error.message,
+      details: error && error.details,
+      hint: error && error.hint,
+      code: error && error.code,
+      status: error && error.status,
+      raw: error
+    });
+  }
 
   async function submitRegistration(payload){
-    const { data, error } = await supabaseClient
-      .from("KVN September 2026")
+    const client = initSupabaseClient();
+    if (!client) {
+      throw supabaseInitError || new Error("Supabase client not available.");
+    }
+
+    // .select() (without .single()) is used instead of .select().single()
+    // so that if the INSERT succeeds but, for any RLS/config reason, the
+    // follow-up SELECT-back returns zero rows, we don't throw a spurious
+    // "no rows" error on a registration that actually went through.
+    const { data, error } = await client
+      .from(SUPABASE_TABLE)
       .insert([{
         full_name: payload.name,
         mobile_number: payload.mobile,
         email: payload.email
       }])
-      .select("serial_number")
-      .single();
+      .select("serial_number");
 
     if (error) {
-      console.error("Supabase registration error:", error);
+      logDetailedError("Insert error:", error);
       throw error;
     }
 
-    return data?.serial_number || null;
+    const row = Array.isArray(data) ? data[0] : data;
+    return row && row.serial_number ? row.serial_number : null;
   }
+
+  let isSubmitting = false;
 
   form.addEventListener("submit", async function(e){
     e.preventDefault();
+
+    // Belt-and-braces guard against double submission (double click,
+    // double-tap on mobile, or the Enter key firing submit twice).
+    if (isSubmitting) return;
+
     if(!validate()) return;
 
     const payload = {
@@ -635,6 +694,7 @@
       email: emailInput.value.trim()
     };
 
+    isSubmitting = true;
     submitBtn.disabled = true;
     submitBtn.textContent = "⏳ Submitting...";
 
@@ -644,10 +704,14 @@
       successBox.classList.add("show");
       form.querySelectorAll("input").forEach(i => i.disabled = true);
       submitBtn.textContent = "✅ Registered";
+      // isSubmitting stays true intentionally: once registered, the form
+      // is locked and should not be submitted again.
     }catch(err){
+      logDetailedError("Registration failed:", err);
+      isSubmitting = false;
       submitBtn.disabled = false;
       submitBtn.textContent = "🚀 నా Seat Register చేయండి";
-      alert("ఏదో సమస్య వచ్చింది. దయచేసి మళ్ళీ ప్రయత్నించండి.");
+      alert("ఏదో సమస్య వచ్చింది. దయచేసి మళ్ళీ ప్రయత్నించండి. (వివరాలు browser console లో ఉన్నాయి)");
     }
   });
 
